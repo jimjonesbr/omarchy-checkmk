@@ -3,6 +3,22 @@
 Versions follow [semantic versioning](https://semver.org); during the beta they
 carry a `-beta.N` suffix.
 
+## Unreleased
+
+### Added
+
+- How long a password stays in memory (1 to 168 hours, 8 by default) and how
+  long a remembered one is kept (1 to 365 days, 30 by default) can be set for
+  each server in the server form, below *Remember password*. The panel's texts
+  show the server's own durations instead of always 8 hours and 30 days.
+
+### Fixed
+
+- `sessionHours` and `rememberDays` in `servers.json` went into shell
+  arithmetic unchecked: a value with decimals made unlocking fail, and a text
+  could run a command. A value that is not a whole number in its range now
+  counts as the default.
+
 ## 0.5.0-beta.3 (2026-11-22)
 
 ### Security

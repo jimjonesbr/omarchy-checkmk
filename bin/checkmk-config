@@ -31,13 +31,15 @@
 #
 # - Not remembered ("remember": false, the default for new servers): never written
 #   anywhere. After each login the server is locked; the secret entered then lives
-#   in the kernel keyring of the user (memory only) for "sessionHours" (default 8).
+#   in the kernel keyring of the user (memory only) for "sessionHours" (default 8,
+#   1 to 168).
 # - Remembered ("remember": true, or no "remember" in servers.json from before it
 #   existed): in the desktop keyring (Secret Service, e.g. gnome-keyring), or where
 #   there is none in secrets/<id>, readable by the user alone. Note that a keyring
 #   without a password of its own, as with autologin, is a plain file on disk.
-#   The secret is deleted after "rememberDays" (default 30, "rememberedUntil" holds
-#   the date) and the server is locked until it is entered again.
+#   The secret is deleted after "rememberDays" (default 30, 1 to 365;
+#   "rememberedUntil" holds the date) and the server is locked until it is entered
+#   again.
 #
 # Settings and secrets never go on a command line, where every local user could
 # read them in /proc: jq gets them through the environment or stdin, curl through
@@ -62,6 +64,15 @@ SALT="$DIR/keyring-salt"
 KEYRING_MIGRATED="$DIR/keyring-migrated"
 SESSION_HOURS=8
 REMEMBER_DAYS=30
+MAX_SESSION_HOURS=168
+MAX_REMEMBER_DAYS=365
+# The durations of a server in jq: a whole number in its range, else the default.
+# They end up in shell arithmetic, which would run a command hidden in a text
+DURATIONS_JQ="
+  def duration(\$v; \$d; \$max):
+    if (\$v | type) == \"number\" and \$v == (\$v | floor) and \$v >= 1 and \$v <= \$max then \$v else \$d end;
+  def session_hours: duration(.sessionHours; $SESSION_HOURS; $MAX_SESSION_HOURS);
+  def remember_days: duration(.rememberDays; $REMEMBER_DAYS; $MAX_REMEMBER_DAYS);"
 # Single server configuration of earlier versions, migrated on first use
 LEGACY="$DIR/config"
 
@@ -253,7 +264,15 @@ store_secret() { # id url user secret -> prints the store used
 }
 
 remember_days() { # server json
-  jq -r --argjson d "$REMEMBER_DAYS" '.rememberDays // $d' <<<"$1"
+  jq -r "$DURATIONS_JQ remember_days" <<<"$1"
+}
+
+count() { # n unit: "1 day", "2 days"
+  if (($1 == 1)); then echo "$1 $2"; else echo "$1 $2s"; fi
+}
+
+session_hours() { # server json
+  jq -r "$DURATIONS_JQ session_hours" <<<"$1"
 }
 
 set_remembered_until() { # id epoch, 0 removes it
@@ -342,9 +361,9 @@ list() {
     local id expires=""
     id="$(jq -r .id <<<"$s")"
     [[ "$(jq -r '.remember' <<<"$s")" == false ]] && expires="$(session_expires "$id")"
-    out="$(J_S="$s" jq -c --arg store "$(secret_store_of "$s")" --arg expires "$expires" --argjson now "$(date +%s)" '
+    out="$(J_S="$s" jq -c --arg store "$(secret_store_of "$s")" --arg expires "$expires" --argjson now "$(date +%s)" "$DURATIONS_JQ"'
       ($ENV.J_S | fromjson) as $s
-      | . + [$s + {secretStore: $store}
+      | . + [$s + {secretStore: $store, sessionHours: ($s | session_hours), rememberDays: ($s | remember_days)}
             + if $store == "session" then {unlocked: ($expires != ""), expires: $expires}
               elif ($s.rememberedUntil // 0) > 0 and ($s.secretFile // "") == "" then
                 {unlocked: true, expires: ((($s.rememberedUntil - $now) / 86400 | ceil | tostring) + "d")}
@@ -408,6 +427,9 @@ read_input() {
   IN_INSECURE="$(jq -r 'if .insecure then true else false end' <<<"$line")"
   IN_PROXY="$(normalize_proxy "$(jq -r '.proxy // ""' <<<"$line")")"
   IN_MUTED="$(jq -r 'if .muted then true else false end' <<<"$line")"
+  # Empty keeps what the server has
+  IN_HOURS="$(jq -r '.sessionHours // "" | tostring' <<<"$line")"
+  IN_DAYS="$(jq -r '.rememberDays // "" | tostring' <<<"$line")"
 
   EXISTING=""
   [[ -n "$IN_ID" ]] && EXISTING="$(server "$IN_ID")"
@@ -470,6 +492,16 @@ check_input() {
     { result false "The proxy must look like socks5h://127.0.0.1:1080 or http://proxy:3128"; return 1; }
   [[ "$IN_USER$IN_SECRET" != *[$'\r\n']* ]] ||
     { result false "The user name and the password or secret must not contain line breaks"; return 1; }
+  valid_duration "${IN_HOURS:-}" "$MAX_SESSION_HOURS" ||
+    { result false "Keep in memory: a whole number of hours from 1 to $MAX_SESSION_HOURS"; return 1; }
+  valid_duration "${IN_DAYS:-}" "$MAX_REMEMBER_DAYS" ||
+    { result false "Remember for: a whole number of days from 1 to $MAX_REMEMBER_DAYS"; return 1; }
+}
+
+# Empty, or a whole number from 1 to MAX (checked as text before any arithmetic)
+valid_duration() { # value max
+  [[ -z "$1" ]] && return 0
+  [[ "$1" =~ ^[0-9]{1,4}$ ]] && ((10#$1 >= 1 && 10#$1 <= $2))
 }
 
 # Tests IN_URL, IN_USER, IN_SECRET, IN_INSECURE and IN_PROXY and prints the result
@@ -522,9 +554,11 @@ save() {
     old_user="$(jq -r .user <<<"$EXISTING")"
   fi
 
-  local secret_file="" hours="$SESSION_HOURS"
+  local secret_file="" hours="$SESSION_HOURS" days="$REMEMBER_DAYS"
   [[ -n "$EXISTING" ]] && secret_file="$(jq -r '.secretFile // ""' <<<"$EXISTING")"
-  [[ -n "$EXISTING" ]] && hours="$(jq -r --argjson d "$SESSION_HOURS" '.sessionHours // $d' <<<"$EXISTING")"
+  [[ -n "$EXISTING" ]] && hours="$(session_hours "$EXISTING")" && days="$(remember_days "$EXISTING")"
+  [[ -n "$IN_HOURS" ]] && hours=$((10#$IN_HOURS))
+  [[ -n "$IN_DAYS" ]] && days=$((10#$IN_DAYS))
   if [[ "$IN_REMEMBER" == false ]]; then
     # Nothing on disk: the secret only unlocks the server for this session
     secret_file=""
@@ -540,14 +574,14 @@ save() {
     store="$(store_secret "$id" "$IN_URL" "$IN_USER" "$IN_SECRET")"
     session_clear "$id"
   fi
-  local days=$REMEMBER_DAYS until=0
-  [[ -n "$EXISTING" ]] && days="$(remember_days "$EXISTING")"
+  local until=0
   [[ "$IN_REMEMBER" == true && -z "$secret_file" ]] && until=$(($(date +%s) + days * 86400))
 
   servers | J_NAME="$name" J_URL="$IN_URL" J_USER="$IN_USER" J_SF="$IN_SERVICE_FILTER" \
     J_HF="$IN_HOST_FILTER" J_FILE="$secret_file" J_PROXY="$IN_PROXY" \
     jq --arg id "$id" --argjson insecure "$IN_INSECURE" --argjson remember "$IN_REMEMBER" --argjson until "$until" \
-    --argjson muted "$IN_MUTED" '
+    --argjson muted "$IN_MUTED" --argjson hours "$hours" --argjson days "$days" \
+    --argjson defaultHours "$SESSION_HOURS" --argjson defaultDays "$REMEMBER_DAYS" '
     $ENV.J_NAME as $name | $ENV.J_URL as $url | $ENV.J_USER as $user | $ENV.J_SF as $sf
     | $ENV.J_HF as $hf | $ENV.J_FILE as $file | $ENV.J_PROXY as $proxy
     | ({id: $id, name: $name, url: $url, user: $user, serviceFilter: $sf, hostFilter: $hf, insecure: $insecure}
@@ -555,10 +589,12 @@ save() {
       + (if $file != "" then {secretFile: $file} else {} end)
       + {remember: $remember}
       + (if $muted then {muted: true} else {} end)
-      + (if $until > 0 then {rememberedUntil: $until} else {} end)) as $new
+      + (if $until > 0 then {rememberedUntil: $until} else {} end)
+      + (if $hours != $defaultHours then {sessionHours: $hours} else {} end)
+      + (if $days != $defaultDays then {rememberDays: $days} else {} end)) as $new
     | if any(.[]; .id == $id)
       then map(if .id == $id
-        then (with_entries(select(.key | IN("timeout", "site", "sessionHours", "rememberDays", "disconnected"))) + $new)
+        then (with_entries(select(.key | IN("timeout", "site", "disconnected"))) + $new)
         else . end)
       else . + [$new] end
   ' | write_servers
@@ -572,9 +608,9 @@ save() {
 
   local where
   case "$store" in
-    keyring) where="password remembered for $days days" ;;
-    session) where="password kept in memory for $hours hours, never saved" ;;
-    *) where="password saved for $days days in a file only you can read: there is no desktop keyring" ;;
+    keyring) where="password remembered for $(count "$days" day)" ;;
+    session) where="password kept in memory for $(count "$hours" hour), never saved" ;;
+    *) where="password saved for $(count "$days" day) in a file only you can read: there is no desktop keyring" ;;
   esac
   [[ -n "$secret_file" ]] && where="password read from $secret_file"
   result true "Saved $name, $where" \
@@ -623,7 +659,7 @@ unlock() { # id, secret as JSON on stdin
   IN_USER="$(jq -r .user <<<"$existing")"
   IN_INSECURE="$(jq -r '.insecure // false' <<<"$existing")"
   IN_PROXY="$(jq -r '.proxy // ""' <<<"$existing")"
-  hours="$(jq -r --argjson d "$SESSION_HOURS" '.sessionHours // $d' <<<"$existing")"
+  hours="$(session_hours "$existing")"
 
   # Only a secret Checkmk accepts unlocks the server
   local checked
@@ -631,7 +667,7 @@ unlock() { # id, secret as JSON on stdin
   if [[ "$(jq -r '.remember' <<<"$existing")" == false ]]; then
     session_store "$1" "$IN_SECRET" "$hours" ||
       { result false "Could not keep the password in memory: keyctl (package keyutils) is missing"; return 1; }
-    result true "Unlocked for $hours hours" "$(jq -c '{warnings}' <<<"$checked")"
+    result true "Unlocked for $(count "$hours" hour)" "$(jq -c '{warnings}' <<<"$checked")"
   else
     local days
     days="$(remember_days "$existing")"
@@ -639,9 +675,9 @@ unlock() { # id, secret as JSON on stdin
     store="$(store_secret "$1" "$IN_URL" "$IN_USER" "$IN_SECRET")"
     set_remembered_until "$1" $(($(date +%s) + days * 86400))
     if [[ "$store" == file ]]; then
-      result true "Remembered for $days days in a file only you can read: there is no desktop keyring" "$(jq -c '{warnings}' <<<"$checked")"
+      result true "Remembered for $(count "$days" day) in a file only you can read: there is no desktop keyring" "$(jq -c '{warnings}' <<<"$checked")"
     else
-      result true "Remembered for $days days" "$(jq -c '{warnings}' <<<"$checked")"
+      result true "Remembered for $(count "$days" day)" "$(jq -c '{warnings}' <<<"$checked")"
     fi
   fi
 }

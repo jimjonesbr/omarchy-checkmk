@@ -130,11 +130,12 @@ password in the proxy address (`socks5h://user:password@host:port`) is saved
 in `servers.json` as it is: prefer a proxy without one, such as an SSH tunnel.
 
 By default the password is never saved: the widget asks for it and keeps it in
-kernel memory only, for 8 hours (`sessionHours`). A reboot always clears it; a
-logout usually does, but programs that keep running after it keep it alive for
-the rest of the 8 hours. With *Remember password* it goes to the desktop
-keyring for 30 days (`rememberDays`), or, where no keyring is running, to a
-file only you can read; the server form says which. Anything running in your
+kernel memory only, for 8 hours. A reboot always clears it; a logout usually
+does, but programs that keep running after it keep it alive for the rest of
+that time. With *Remember password* it goes to the desktop keyring for 30 days,
+or, where no keyring is running, to a file only you can read; the server form
+says which. Both durations can be set for each server in the server form, below
+*Remember password*: 1 to 168 hours in memory, 1 to 365 days remembered. Anything running in your
 session can read it there, and with autologin the keyring is a plain file, so
 only remember the password of a read-only account. Either way, `lock` in the
 server list forgets it right away; *Disconnect* forgets a password kept in

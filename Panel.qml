@@ -355,9 +355,27 @@ Panel {
   property string setupMessage: ""
   property var setupWarnings: []
   property bool advancedOpen: false
+  // How long a password is kept, as checkmk-config does by default
+  readonly property int defaultSessionHours: 8
+  readonly property int defaultRememberDays: 30
+  // The durations in the form, or the defaults while they are not a valid number
+  readonly property int formHours: formDuration(hoursField.text, defaultSessionHours, 168)
+  readonly property int formDays: formDuration(daysField.text, defaultRememberDays, 365)
   readonly property var editServer: {
     for (var i = 0; i < configured.length; i++) if (configured[i].id === editId) return configured[i]
     return null
+  }
+
+  function formDuration(text, fallback, max) {
+    var t = text.trim()
+    if (!/^[0-9]{1,4}$/.test(t)) return fallback
+    var n = parseInt(t, 10)
+    return n >= 1 && n <= max ? n : fallback
+  }
+
+  // "1 hour", "8 hours"
+  function units(n, unit) {
+    return n + " " + unit + (n === 1 ? "" : "s")
   }
 
   function showAbout() {
@@ -390,6 +408,8 @@ Panel {
     rememberToggle.checked = !!s && s.remember !== false
     muteToggle.checked = !!s && s.muted === true
     proxyField.text = s ? (s.proxy || "") : ""
+    hoursField.text = String(s && s.sessionHours ? s.sessionHours : defaultSessionHours)
+    daysField.text = String(s && s.rememberDays ? s.rememberDays : defaultRememberDays)
     advancedOpen = proxyField.text !== ""
     setView("edit")
     Qt.callLater(function() { (id ? nameField : urlField).forceActiveFocus() })
@@ -407,7 +427,10 @@ Panel {
       insecure: insecureToggle.checked,
       remember: rememberToggle.checked,
       muted: muteToggle.checked,
-      proxy: proxyField.text.trim()
+      proxy: proxyField.text.trim(),
+      // Only the shown one: the other keeps what the server has
+      sessionHours: rememberToggle.checked ? "" : hoursField.text.trim(),
+      rememberDays: rememberToggle.checked ? daysField.text.trim() : ""
     })
   }
 
@@ -547,6 +570,8 @@ Panel {
   // and Cancel leaves it disconnected
   property bool unlockConnects: false
   readonly property bool unlockRemembers: !!unlockServer && unlockServer.remember !== false
+  readonly property int unlockHours: unlockServer && unlockServer.sessionHours ? unlockServer.sessionHours : defaultSessionHours
+  readonly property int unlockDays: unlockServer && unlockServer.rememberDays ? unlockServer.rememberDays : defaultRememberDays
   readonly property var unlockServer: {
     for (var i = 0; i < configured.length; i++) if (configured[i].id === unlockId) return configured[i]
     for (var j = 0; j < polledServers.length; j++) if (polledServers[j].id === unlockId) return polledServers[j]
@@ -1937,7 +1962,7 @@ Panel {
               placeholderText: "e.g. ^vm-db"
               foreground: root.fg
               font.family: root.fontFamily
-              KeyNavigation.tab: root.advancedOpen ? proxyField : nameField
+              KeyNavigation.tab: rememberToggle.checked ? daysField : hoursField
               Keys.onEscapePressed: root.back()
               onAccepted: root.runSetup("test")
             }
@@ -1947,11 +1972,46 @@ Panel {
               width: parent.width
               checked: false
               label: "Remember password"
-              description: checked ? "Saved in the desktop keyring for 30 days, then asked again"
-                : "Asked after each login and kept in memory for 8 hours, never saved"
+              description: checked ? "Saved in the desktop keyring for " + root.units(root.formDays, "day") + ", then asked again"
+                : "Asked after each login and kept in memory for " + root.units(root.formHours, "hour") + ", never saved"
               foreground: root.fg
               fontFamily: root.fontFamily
               onClicked: checked = !checked
+            }
+
+            // How long the password is kept: in memory, or in the keyring with Remember password
+            FieldLabel {
+              visible: !rememberToggle.checked
+              label: "Keep in memory for"
+              hint: "hours, 1 to 168"
+            }
+            TextField {
+              id: hoursField
+              visible: !rememberToggle.checked
+              width: parent.width
+              placeholderText: String(root.defaultSessionHours)
+              foreground: root.fg
+              font.family: root.fontFamily
+              KeyNavigation.tab: root.advancedOpen ? proxyField : nameField
+              Keys.onEscapePressed: root.back()
+              onAccepted: root.runSetup("test")
+            }
+
+            FieldLabel {
+              visible: rememberToggle.checked
+              label: "Remember for"
+              hint: "days, 1 to 365"
+            }
+            TextField {
+              id: daysField
+              visible: rememberToggle.checked
+              width: parent.width
+              placeholderText: String(root.defaultRememberDays)
+              foreground: root.fg
+              font.family: root.fontFamily
+              KeyNavigation.tab: root.advancedOpen ? proxyField : nameField
+              Keys.onEscapePressed: root.back()
+              onAccepted: root.runSetup("test")
             }
 
             Text {
@@ -2129,7 +2189,7 @@ Panel {
 
             FieldLabel {
               label: "Password or automation secret"
-              hint: root.unlockRemembers ? "remembered for 30 days" : "kept in memory only"
+              hint: root.unlockRemembers ? "remembered for " + root.units(root.unlockDays, "day") : "kept in memory only"
             }
             TextField {
               id: unlockField
@@ -2175,8 +2235,8 @@ Panel {
               wrapMode: Text.Wrap
               textFormat: Text.PlainText
               text: root.unlockRemembers
-                ? "The remembered password of this server expired or was locked. Entering it again remembers it for another 30 days."
-                : "This server does not remember its password. It stays unlocked for 8 hours or until you lock it in the server list, and is never saved."
+                ? "The remembered password of this server expired or was locked. Entering it again remembers it for another " + root.units(root.unlockDays, "day") + "."
+                : "This server does not remember its password. It stays unlocked for " + root.units(root.unlockHours, "hour") + " or until you lock it in the server list, and is never saved."
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
